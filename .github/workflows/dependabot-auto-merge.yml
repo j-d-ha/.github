@@ -1,0 +1,144 @@
+# Reusable workflow for auto-merging Dependabot pull requests
+#
+# This workflow provides centralized logic for automatically merging Dependabot PRs
+# based on configurable update types (patch, minor, major). It ensures consistent
+# behavior across all repositories that use it.
+#
+# Usage:
+#   jobs:
+#     auto-merge:
+#       uses: j-d-ha/.github/.github/workflows/dependabot-auto-merge.yml@main
+#       with:
+#         merge-method: 'squash'
+#         auto-merge-patch: true
+#         auto-merge-minor: true
+#         auto-merge-major: false
+#         delete-branch: true
+
+name: Dependabot Auto-Merge (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      merge-method:
+        description: 'Merge method to use (merge, squash, rebase)'
+        required: false
+        type: string
+        default: 'squash'
+      auto-merge-patch:
+        description: 'Auto-merge patch updates (e.g., 1.0.0 -> 1.0.1)'
+        required: false
+        type: boolean
+        default: true
+      auto-merge-minor:
+        description: 'Auto-merge minor updates (e.g., 1.0.0 -> 1.1.0)'
+        required: false
+        type: boolean
+        default: true
+      auto-merge-major:
+        description: 'Auto-merge major updates (e.g., 1.0.0 -> 2.0.0)'
+        required: false
+        type: boolean
+        default: false
+      delete-branch:
+        description: 'Delete branch after merge'
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  dependabot-auto-merge:
+    runs-on: ubuntu-latest
+
+    # Only run on Dependabot PRs
+    if: github.actor == 'dependabot[bot]'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Determine if auto-merge is allowed
+        id: check-automerge
+        run: |
+          UPDATE_TYPE="${{ steps.metadata.outputs.update-type }}"
+          PATCH="${{ inputs.auto-merge-patch }}"
+          MINOR="${{ inputs.auto-merge-minor }}"
+          MAJOR="${{ inputs.auto-merge-major }}"
+
+          echo "Update type: $UPDATE_TYPE"
+          echo "Auto-merge patch: $PATCH"
+          echo "Auto-merge minor: $MINOR"
+          echo "Auto-merge major: $MAJOR"
+
+          ALLOW_MERGE="false"
+
+          if [[ "$UPDATE_TYPE" == "version-update:semver-patch" && "$PATCH" == "true" ]]; then
+            ALLOW_MERGE="true"
+            echo "✅ Patch update - auto-merge enabled"
+          elif [[ "$UPDATE_TYPE" == "version-update:semver-minor" && "$MINOR" == "true" ]]; then
+            ALLOW_MERGE="true"
+            echo "✅ Minor update - auto-merge enabled"
+          elif [[ "$UPDATE_TYPE" == "version-update:semver-major" && "$MAJOR" == "true" ]]; then
+            ALLOW_MERGE="true"
+            echo "✅ Major update - auto-merge enabled"
+          else
+            echo "❌ Auto-merge not allowed for this update type"
+          fi
+
+          echo "allow-merge=$ALLOW_MERGE" >> $GITHUB_OUTPUT
+
+      - name: Approve pull request
+        if: steps.check-automerge.outputs.allow-merge == 'true'
+        run: |
+          gh pr review --approve "${{ github.event.pull_request.number }}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Enable auto-merge
+        if: steps.check-automerge.outputs.allow-merge == 'true'
+        run: |
+          MERGE_METHOD="${{ inputs.merge-method }}"
+
+          case "$MERGE_METHOD" in
+            merge)
+              METHOD_FLAG="--merge"
+              ;;
+            squash)
+              METHOD_FLAG="--squash"
+              ;;
+            rebase)
+              METHOD_FLAG="--rebase"
+              ;;
+            *)
+              echo "Invalid merge method: $MERGE_METHOD"
+              exit 1
+              ;;
+          esac
+
+          gh pr merge --auto $METHOD_FLAG "${{ github.event.pull_request.number }}"
+
+          if [[ "${{ inputs.delete-branch }}" == "true" ]]; then
+            gh pr merge --auto $METHOD_FLAG --delete-branch "${{ github.event.pull_request.number }}"
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "### Dependabot Auto-Merge Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- **PR Number**: #${{ github.event.pull_request.number }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Update Type**: ${{ steps.metadata.outputs.update-type }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Dependency Name**: ${{ steps.metadata.outputs.dependency-names }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Previous Version**: ${{ steps.metadata.outputs.previous-version }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **New Version**: ${{ steps.metadata.outputs.new-version }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Auto-merge Allowed**: ${{ steps.check-automerge.outputs.allow-merge }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Merge Method**: ${{ inputs.merge-method }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Delete Branch**: ${{ inputs.delete-branch }}" >> $GITHUB_STEP_SUMMARY
